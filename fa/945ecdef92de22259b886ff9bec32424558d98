@@ -1,0 +1,65 @@
+DynamicIsland/FloatingPanel.swift
+  s_8d4b63dc56ae38::t_9c8ee6f8721d04 467-473,558-559,567-573,611-620,624-632,637-638,640-642,644-647,651,656,714
+  s_8d4b63dc56ae38::t_5514a2c8965d78 560-566
+DynamicIsland/PetWorld.swift
+  s_8d4b63dc56ae38::t_5f5f7612ecfd70 165-170
+  s_8d4b63dc56ae38::t_7603bd754050f1 1617,2603-2605
+  s_8d4b63dc56ae38::t_c42bccbbbd6565 182-185,1586-1587,1604-1606,1695-1703,1764,1883-1892
+DynamicIsland/MeetController.swift
+  s_8d4b63dc56ae38::t_de47e85cc54373 137-138,144-146,148
+DynamicIsland/TimerManager.swift
+  s_8d4b63dc56ae38::t_fbcc3b73195a60 162-163,165-170,222
+DynamicIsland/NotchViews.swift
+  s_8d4b63dc56ae38::t_6fce3d972fa85d 883
+  s_8d4b63dc56ae38::t_fbcc3b73195a60 478,483-487
+  s_8d4b63dc56ae38::t_2fcb33e4f4b229 856,858-864,882,909-950,966,973,978-986,996-997,1068-1071,1076,1078,1090
+  s_8d4b63dc56ae38::t_9ba964f4d427fc 775-777,847-848,857,879,896,898-900,951-965,967-972,974-977
+  s_8d4b63dc56ae38::t_8a8d1f79ff7310 895,897
+  s_8d4b63dc56ae38::t_849c0b12801dac 3709-3710,3712-3714,3717,3744-3745
+DynamicIsland/PlayfulEffects.swift
+  s_8d4b63dc56ae38::t_37f05483395559 148-149,244,442-444,446,450-451
+  s_8d4b63dc56ae38::t_9a52db6361e2c9 448-449,452
+DynamicIsland/SpotifyManager.swift
+  s_8d4b63dc56ae38::t_37f05483395559 324,335-339,344
+  s_8d4b63dc56ae38::t_9a52db6361e2c9 3,325-327,340-343
+DynamicIsland/PetArt.swift
+  s_8d4b63dc56ae38::t_7603bd754050f1 755
+DynamicIsland/DockBadgeWatcher.swift
+  s_8d4b63dc56ae38::t_37f05483395559 25-27
+DynamicIsland/PokeService.swift
+  s_8d4b63dc56ae38::t_db92a0acc177cb 144-148,866-878,908-911
+  s_8d4b63dc56ae38::t_2b457bf85df774 295-298,933-953,960,962,969,980,991,998-1020,1130-1132
+DynamicIsland/TemperatureMonitor.swift
+  s_8d4b63dc56ae38::t_37f05483395559 25-26
+DynamicIsland/YouTubeBridge.swift
+  s_8d4b63dc56ae38::t_de47e85cc54373 22-23,29-31,33
+supabase/poke.sql
+  s_8d4b63dc56ae38::t_db92a0acc177cb 67,77
+README.md
+  s_8d4b63dc56ae38::t_316569db4dea27 34
+  s_8d4b63dc56ae38::t_7603bd754050f1 36
+  s_8d4b63dc56ae38::t_d8b28fdb767781 25
+  s_8d4b63dc56ae38::t_7c96a83474a2fc 33
+  s_8d4b63dc56ae38::t_db92a0acc177cb 134
+DynamicIsland/VPNManager.swift
+  s_8d4b63dc56ae38::t_9ba964f4d427fc 64-65
+  s_8d4b63dc56ae38::t_e74d5bc0a62834 213-238,242
+  s_8d4b63dc56ae38::t_ee751add513527 153-156,171-173,176-179,181
+  s_8d4b63dc56ae38::t_8a8d1f79ff7310 74-75,77-85,94,97-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "fa945ecdef92de22259b886ff9bec32424558d98",
+  "prompts": {},
+  "sessions": {
+    "s_8d4b63dc56ae38": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e007752f-f59f-43f7-8009-9d3757d57f57",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Alfian Prabowo <103156797+fianprabowo@users.noreply.github.com>"
+    }
+  }
+}
