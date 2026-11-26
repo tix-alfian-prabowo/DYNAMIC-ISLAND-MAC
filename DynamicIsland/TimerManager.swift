@@ -159,7 +159,15 @@ class TimerManager: ObservableObject {
         }
     }
 
+    /// Stops the countdown, and the tone if it's still playing: the Stop button, and the × on the
+    /// banner when a countdown ends (a Pomodoro break that just started on its own stops too).
     func stop() {
+        reset()
+        player?.stop()
+    }
+
+    /// Back to no countdown; a tone that just started (the break is over) plays on.
+    private func reset() {
         if phase == .focus {
             setFocus(false)
         }
@@ -211,7 +219,7 @@ class TimerManager: ObservableObject {
             announce("Focus Done", "Time for a \(Self.restMinutes)-minute break")
         case .rest:
             playSound()
-            stop()
+            reset()
             announce("Break Over", "Ready for the next focus session")
         }
     }

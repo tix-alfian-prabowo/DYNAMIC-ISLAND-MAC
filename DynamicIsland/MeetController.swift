@@ -134,15 +134,18 @@ class MeetController: ObservableObject {
         let bar: Double
     }
 
-    /// Every Meet tab with a meeting code, in window and tab order.
+    /// Every Meet tab with a meeting code, in window and tab order. Each window's URLs come in one
+    /// go: asking tab by tab costs Chrome one Apple Event per tab, every two seconds.
     private static func meetings() async -> [Meeting] {
         let source = """
         tell application "Google Chrome"
             set found to {}
             repeat with w in windows
-                repeat with t in tabs of w
-                    set u to URL of t
+                set urls to URL of every tab of w
+                repeat with i from 1 to count of urls
+                    set u to item i of urls
                     if u starts with "https://meet.google.com/" then
+                        set t to tab i of w
                         set info to ""
                         try
                             set info to execute t javascript "\(snapshotScript)"

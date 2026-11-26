@@ -145,7 +145,8 @@ struct NotchEyes: View {
     /// Where the eyes look sideways, -1 (left) to 1 (right).
     @State private var look: CGFloat = 0
     @State private var action: Action?
-    @State private var isBreathingIn = false
+    /// How far up (below 0) or down the face is in its breath, in steps of half a point.
+    @State private var breath: CGFloat = 0
     @State private var isYawnOpen = false
     @State private var hop: CGFloat = 0
     @State private var sway: Double = 0
@@ -240,7 +241,7 @@ struct NotchEyes: View {
             }
         }
         .rotationEffect(.degrees(sway), anchor: .bottom)
-        .offset(y: hop + (isBreathingIn ? -0.7 : 0.5))
+        .offset(y: hop + breath)
         .animation(.spring(response: 0.3, dampingFraction: 0.6), value: expression)
         .animation(.easeInOut(duration: 0.25), value: gaze)
         .onAppear { mood.startWatching(notchSize: layout.notchSize) }
@@ -438,12 +439,17 @@ struct NotchEyes: View {
         }
     }
 
-    /// A slow rise and fall, slower and deeper while asleep.
+    /// A slow rise and fall, slower while asleep. It moves in steps of half a point (a pixel on a
+    /// Retina screen), only when the step changes: an endless animation redraws the notch every
+    /// frame, 120 times a second, for a movement of a pixel or two.
     private func breathe() async {
+        var phase = 0.0
         while !Task.isCancelled {
-            let period = mood.isAsleep ? 2.4 : 1.6
-            withAnimation(.easeInOut(duration: period)) { isBreathingIn.toggle() }
-            try? await Task.sleep(for: .seconds(period))
+            let period = mood.isAsleep ? 4.8 : 3.2
+            phase += 0.2 / period * 2 * .pi
+            let step = (CGFloat(sin(phase)) * -0.6 * 2).rounded() / 2
+            if step != breath { breath = step }
+            try? await Task.sleep(for: .seconds(0.2))
         }
     }
 

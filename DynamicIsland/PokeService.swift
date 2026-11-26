@@ -141,6 +141,11 @@ class PokeService: ObservableObject {
     /// The friend being poked from the Poke tab, until Supabase answers.
     @Published private(set) var justPoked: UUID?
     private var justPokedSending: UUID?
+    /// When this Mac's recent pokes were sent, for the limit of `pokesPerMinute`.
+    private var recentPokes: [Date] = []
+    /// Pokes a person may send in a minute, to all friends together; the database holds everyone
+    /// to it too (supabase/poke.sql), also apps that aren't up to date.
+    static let pokesPerMinute = 5
     /// The friend picked in the Poke tab; nil picks the first one. Kept across launches, since the
     /// Poke shortcut pokes this friend.
     @Published var selectedFriendID: UUID? = UserDefaults.standard.string(forKey: PokeService.selectedFriendKey).flatMap(UUID.init) {
@@ -287,6 +292,10 @@ class PokeService: ObservableObject {
     private var isMarkingDelivered = false
     private var markDeliveredAgain = false
     private var listenTasks: [Task<Void, Never>] = []
+    /// The pokes channel's own tasks, so it can be joined again by itself.
+    private var pokeTasks: [Task<Void, Never>] = []
+    /// Checks in a row the pokes channel wasn't joined.
+    private var pokeMisses = 0
     private var retryTask: Task<Void, Never>?
     /// Pokes shown since launch; Realtime and catching up can both bring the same one.
     private var shownPokeIDs: Set<Int> = []
@@ -854,6 +863,19 @@ class PokeService: ObservableObject {
     func poke(_ friendID: UUID, name: String, message: String = "", image: Data? = nil, showsErrorOnNotch: Bool = false, confirmsOnNotch: Bool = false) {
         guard let client, let userID = profile?.id else { return }
         let message = Self.limited(message.trimmingCharacters(in: .whitespacesAndNewlines), to: 100)
+        // Not too many in a row, so nobody gets spammed: turned down here at once, before Supabase.
+        let now = Date()
+        recentPokes.removeAll { now.timeIntervalSince($0) >= 60 }
+        if recentPokes.count >= Self.pokesPerMinute, let oldest = recentPokes.first {
+            let wait = max(1, Int((60 - now.timeIntervalSince(oldest)).rounded(.up)))
+            let description = "That's \(Self.pokesPerMinute) pokes this minute; try again in \(wait)s"
+            actionError = description
+            if showsErrorOnNotch {
+                notificationManager.postActivity(AppNotification(type: .poke, title: "Couldn't poke \(name)", body: description))
+            }
+            return
+        }
+        recentPokes.append(now)
         // A newer poke to the same friend keeps the mark until its own answer.
         let sending = UUID()
         if !showsErrorOnNotch {
@@ -883,6 +905,10 @@ class PokeService: ObservableObject {
                     notificationManager.postActivity(AppNotification(type: .poke, title: "Poked \(name)", body: "Sent with shortcut"))
                 }
             } catch {
+                // One that didn't go through doesn't count.
+                if let index = recentPokes.firstIndex(of: now) {
+                    recentPokes.remove(at: index)
+                }
                 // Row level security turns down a poke to someone who removed you.
                 let description: String
                 if let error = error as? PostgrestError, error.code == "42501" {
@@ -904,54 +930,12 @@ class PokeService: ObservableObject {
     private func listen() {
         guard let client, let userID = profile?.id else { return }
         stopListening()
-        let channel = client.channel("pokes:\(userID.uuidString.lowercased())")
-        let inserts = channel.postgresChange(InsertAction.self, table: "pokes", filter: .eq("recipient_id", value: userID))
-        // A friend opening the chat marks your pokes seen.
-        let updates = channel.postgresChange(UpdateAction.self, table: "pokes", filter: .eq("sender_id", value: userID))
-        self.channel = channel
-
-        listenTasks.append(Task { [weak self] in
-            for await status in channel.statusChange {
-                self?.log.info("Realtime: \(String(describing: status), privacy: .public)")
-                self?.isListening = status == .subscribed
-                if status == .subscribed {
-                    await self?.catchUp()
-                }
-            }
-        })
-        listenTasks.append(Task { [weak self] in
-            for await insert in inserts {
-                do {
-                    let poke = try insert.decodeRecord(as: Poke.self, decoder: PostgrestClient.Configuration.jsonDecoder)
-                    self?.receive(poke, via: "Realtime")
-                } catch {
-                    // It's fetched by the next check instead.
-                    self?.log.error("Couldn't read a poke from Realtime: \(String(describing: error), privacy: .public)")
-                }
-            }
-        })
-        listenTasks.append(Task { [weak self] in
-            for await update in updates {
-                do {
-                    let poke = try update.decodeRecord(as: Poke.self, decoder: PostgrestClient.Configuration.jsonDecoder)
-                    self?.log.info("Poke \(poke.id, privacy: .public) updated: delivered \(poke.deliveredAt != nil, privacy: .public), seen \(poke.seenAt != nil, privacy: .public)")
-                    self?.updateInHistory(poke)
-                } catch {
-                    self?.log.error("Couldn't read a poke update from Realtime: \(String(describing: error), privacy: .public)")
-                }
-            }
-        })
-        listenTasks.append(Task { [weak self] in
-            do {
-                try await channel.subscribeWithError()
-            } catch {
-                self?.log.error("Realtime subscribe failed: \(String(describing: error), privacy: .public)")
-            }
-        })
+        listenForPokes(client: client, userID: userID)
         listenTasks.append(Task { [weak self, pollInterval] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(pollInterval))
                 await self?.fetchMissed()
+                await self?.rejoinPokesIfDropped()
                 await self?.rejoinOnlineIfDropped()
             }
         })
@@ -962,6 +946,78 @@ class PokeService: ObservableObject {
             }
         })
         showOnline(client: client, userID: userID)
+    }
+
+    /// This Mac's own channel: pokes sent to it, and its pokes seen by friends. While it's joined,
+    /// the dot by your name in the Poke tab is green.
+    private func listenForPokes(client: SupabaseClient, userID: UUID) {
+        let channel = client.channel("pokes:\(userID.uuidString.lowercased())")
+        let inserts = channel.postgresChange(InsertAction.self, table: "pokes", filter: .eq("recipient_id", value: userID))
+        // A friend opening the chat marks your pokes seen.
+        let updates = channel.postgresChange(UpdateAction.self, table: "pokes", filter: .eq("sender_id", value: userID))
+        self.channel = channel
+
+        pokeTasks.append(Task { [weak self] in
+            for await status in channel.statusChange {
+                self?.log.notice("Pokes channel: \(String(describing: status), privacy: .public)")
+                self?.isListening = status == .subscribed
+                if status == .subscribed {
+                    await self?.catchUp()
+                }
+            }
+        })
+        pokeTasks.append(Task { [weak self] in
+            for await insert in inserts {
+                do {
+                    let poke = try insert.decodeRecord(as: Poke.self, decoder: PostgrestClient.Configuration.jsonDecoder)
+                    self?.receive(poke, via: "Realtime")
+                } catch {
+                    // It's fetched by the next check instead.
+                    self?.log.error("Couldn't read a poke from Realtime: \(String(describing: error), privacy: .public)")
+                }
+            }
+        })
+        pokeTasks.append(Task { [weak self] in
+            for await update in updates {
+                do {
+                    let poke = try update.decodeRecord(as: Poke.self, decoder: PostgrestClient.Configuration.jsonDecoder)
+                    self?.log.info("Poke \(poke.id, privacy: .public) updated: delivered \(poke.deliveredAt != nil, privacy: .public), seen \(poke.seenAt != nil, privacy: .public)")
+                    self?.updateInHistory(poke)
+                } catch {
+                    self?.log.error("Couldn't read a poke update from Realtime: \(String(describing: error), privacy: .public)")
+                }
+            }
+        })
+        pokeTasks.append(Task { [weak self] in
+            do {
+                try await channel.subscribeWithError()
+            } catch {
+                self?.log.error("Realtime subscribe failed: \(String(describing: error), privacy: .public)")
+            }
+        })
+    }
+
+    /// Like the online channel, the pokes channel can drop and not come back on its own; then the
+    /// dot by your name stays gray while pokes still come in every `pollInterval`. Left, or stuck
+    /// joining for three checks in a row (a minute), it's joined again. The old one is removed
+    /// first: Supabase gives back a channel still there under the same name.
+    private func rejoinPokesIfDropped() async {
+        guard let client, let userID = profile?.id, let channel else { return }
+        guard channel.status != .subscribed else {
+            pokeMisses = 0
+            return
+        }
+        pokeMisses += 1
+        guard channel.status == .unsubscribed || pokeMisses >= 3 else { return }
+        log.notice("Pokes channel \(String(describing: channel.status), privacy: .public) after \(self.pokeMisses) checks; joining again")
+        pokeMisses = 0
+        pokeTasks.forEach { $0.cancel() }
+        pokeTasks = []
+        isListening = false
+        await client.removeChannel(channel)
+        // A reconnect or Change Project took over meanwhile.
+        guard self.client === client, self.channel === channel else { return }
+        listenForPokes(client: client, userID: userID)
     }
 
     /// Every connected app joins one shared Realtime channel and says whose it is (only the user
@@ -1071,6 +1127,9 @@ class PokeService: ObservableObject {
     private func stopListening() {
         listenTasks.forEach { $0.cancel() }
         listenTasks = []
+        pokeTasks.forEach { $0.cancel() }
+        pokeTasks = []
+        pokeMisses = 0
         presenceTasks.forEach { $0.cancel() }
         presenceTasks = []
         if let client {
@@ -1118,11 +1177,6 @@ class PokeService: ObservableObject {
         if !friends.contains(where: { $0.id == poke.senderID }) {
             refreshFriends()
         }
-        // A fresh poke: their pet brings it, if it's known.
-        if let createdAt = poke.createdAt, Date().timeIntervalSince(createdAt) <= bannerMaxAge {
-            PetWorld.shared.deliverPoke(from: friendPets[poke.senderID], owner: poke.senderName)
-        }
-
         if isPokeTabVisible {
             if !FocusStatus.isActive {
                 AlertSound.poke.play()

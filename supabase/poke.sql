@@ -64,7 +64,7 @@ create policy "Poke friends" on public.pokes
 revoke insert, update, delete on public.profiles, public.friendships from anon, authenticated;
 revoke update, delete on public.pokes from anon, authenticated;
 
--- A poke's sender is always the signed-in user, named from their profile. At most 10 a minute,
+-- A poke's sender is always the signed-in user, named from their profile. At most 5 a minute,
 -- and pokes older than a week are deleted.
 create or replace function public.prepare_poke() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -74,7 +74,7 @@ begin
   if new.sender_name is null then
     raise exception 'Set your name first';
   end if;
-  if (select count(*) from pokes where sender_id = new.sender_id and created_at > now() - interval '1 minute') >= 10 then
+  if (select count(*) from pokes where sender_id = new.sender_id and created_at > now() - interval '1 minute') >= 5 then
     raise exception 'Too many pokes, wait a minute';
   end if;
   new.created_at := now();

@@ -19,15 +19,18 @@ nonisolated enum YouTubeBridge {
         let isScriptable: Bool
     }
 
-    /// Every YouTube video tab, in window and tab order.
+    /// Every YouTube video tab, in window and tab order. Each window's URLs come in one go: asking
+    /// tab by tab costs Chrome one Apple Event per tab, every second and a half.
     static func tabs() async -> [Tab] {
         let source = """
         tell application "Google Chrome"
             set found to {}
             repeat with w in windows
-                repeat with t in tabs of w
-                    set u to URL of t
+                set urls to URL of every tab of w
+                repeat with i from 1 to count of urls
+                    set u to item i of urls
                     if u starts with "https://www.youtube.com/watch" or u starts with "https://music.youtube.com/watch" or u starts with "https://youtube.com/watch" or u starts with "https://m.youtube.com/watch" then
+                        set t to tab i of w
                         set info to ""
                         try
                             set info to execute t javascript "\(snapshotScript)"

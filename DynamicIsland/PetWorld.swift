@@ -162,6 +162,12 @@ private final class PetWindow: NSPanel {
         contentView = mouse
     }
 
+    // Free to go up past the menu bar, so a pet can be lifted right to the top of the screen
+    // (the window reaches well above the pet).
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -173,7 +179,10 @@ private final class PetWindow: NSPanel {
     }
 
     func place(feet: CGPoint) {
-        setFrameOrigin(CGPoint(x: (feet.x - Self.feet.x).rounded(), y: (feet.y - Self.feet.y).rounded()))
+        // To the screen's pixel (half a point on a Retina screen), so it glides rather than steps.
+        let pixel = max(screen?.backingScaleFactor ?? 2, 1)
+        let origin = CGPoint(x: ((feet.x - Self.feet.x) * pixel).rounded() / pixel, y: ((feet.y - Self.feet.y) * pixel).rounded() / pixel)
+        if frame.origin != origin { setFrameOrigin(origin) }
     }
 }
 
@@ -818,9 +827,6 @@ final class PetWorld: ObservableObject {
     /// The laser dot, following the pointer, for your pet to chase.
     @Published private(set) var isLaserOn = false
     private var laserWindow: PetLaserWindow?
-    /// A friend's pet bringing a poke: not playing, just visiting, until then.
-    private var visitorUntil: CFTimeInterval?
-    private var visitorArrived = false
     /// When it may next get in your way: not soon after launch, then a good while after each time.
     private var nextPester = CACurrentMediaTime() + 8 * 60
     /// Moved off the pointer while being a nuisance: it goes off once it's put down.
@@ -967,8 +973,6 @@ final class PetWorld: ObservableObject {
     // MARK: A friend's
 
     func showFriend(look: PetLook, owner: String) {
-        // Playing takes over from a visit.
-        visitorUntil = nil
         if let friend {
             friend.look = look
             return
@@ -1024,7 +1028,6 @@ final class PetWorld: ObservableObject {
     func removeFriend() {
         removeFriendBasket()
         removeFriendBowl()
-        visitorUntil = nil
         guard friend != nil, friendGoingHome == nil else { return }
         friendGoingHome = now
         friendTarget = notchDoor
@@ -1240,50 +1243,6 @@ final class PetWorld: ObservableObject {
             plan = []
         }
         startTimer()
-    }
-
-    // MARK: A poke, brought by a friend's pet
-
-    /// A friend poked you: their pet hops out of the notch with a letter in its mouth, brings it
-    /// to yours (or just out under the notch), and goes home again.
-    func deliverPoke(from look: PetLook?, owner: String) {
-        guard let look, screen != nil else { return }
-        if let friend {
-            // Playing already, or visiting: a heart from it.
-            if friendGoingHome == nil { friend.say(.heart, for: 1.5, now: now) }
-            return
-        }
-        showFriend(look: look, owner: owner)
-        visitorUntil = now + 9
-        visitorArrived = false
-        let height = PetWorld.petHeight * CGFloat(look.scale)
-        if let mine {
-            let side: CGFloat = mine.position.x > area.midX ? -1 : 1
-            friendTarget = clamped(CGPoint(x: mine.position.x + side * (mine.height + height) * 0.6, y: mine.position.y))
-        } else {
-            friendTarget = clamped(CGPoint(x: notchDoor.x + .random(in: -80...80), y: notchDoor.y - 110))
-        }
-        startTimer()
-    }
-
-    private func stepVisitor(_ friend: PetActor, until: CFTimeInterval, now: CFTimeInterval) {
-        let target = friendTarget ?? friend.position
-        let away = hypot(target.x - friend.position.x, target.y - friend.position.y)
-        friend.pose.action = away > 2 ? .walk : .sit
-        if away > 2 {
-            friend.pose.facingRight = target.x >= friend.position.x
-        } else if let mine {
-            friend.pose.facingRight = mine.position.x >= friend.position.x
-        }
-        friend.pose.letter = !visitorArrived
-        if away <= 2, !visitorArrived {
-            visitorArrived = true
-            friend.say(.heart, for: 2, now: now)
-            PetSounds.shared.play(.happy, for: friend.look, volume: 0.6)
-        }
-        if now >= until {
-            removeFriend()
-        }
     }
 
     // MARK: Food
@@ -1624,6 +1583,8 @@ final class PetWorld: ObservableObject {
             let pointer = NSEvent.mouseLocation
             if case .held(let grab) = activity {
                 mine.position = CGPoint(x: pointer.x - grab.x, y: pointer.y - grab.y)
+                // Right away, not at the next frame, so it stays on the pointer.
+                mine.window?.place(feet: mine.position)
             } else {
                 if case .pester = activity {
                     // Moved out of the way: fine, it'll go.
@@ -1640,7 +1601,9 @@ final class PetWorld: ObservableObject {
                 let speed = hypot(lastHeldVelocity.dx, lastHeldVelocity.dy)
                 if speed > Self.throwSpeed {
                     // Thrown: it flies off the way the pointer went, and comes down a bit lower.
-                    let velocity = CGVector(dx: lastHeldVelocity.dx * 0.9, dy: lastHeldVelocity.dy * 0.9)
+                    // Not so hard it's across the screen in a blink.
+                    let scale = min(1, 2600 / speed) * 0.9
+                    let velocity = CGVector(dx: lastHeldVelocity.dx * scale, dy: lastHeldVelocity.dy * scale)
                     activity = .flying(velocity: velocity, ground: max(area.minY, mine.position.y - .random(in: 60...160)))
                     then = nil
                     mine.say(.surprise, for: 0.7, now: now)
@@ -1651,7 +1614,7 @@ final class PetWorld: ObservableObject {
                     } else if leavesWhenDropped {
                         // Off it goes, somewhere else.
                         then = .walk(to: farTarget(), run: false)
-                    } else if let friend, friendGoingHome == nil, visitorUntil == nil,
+                    } else if let friend, friendGoingHome == nil,
                               hypot(friend.position.x - landing.x, friend.position.y - landing.y) < (mine.height + friend.height) * 0.6 {
                         // Dropped on the friend's pet: a play fight.
                         then = challenge(fight: true)
@@ -1729,6 +1692,15 @@ final class PetWorld: ObservableObject {
         }
     }
 
+    /// Moving fast (in your hand, flying, bounding, racing about): drawn twice as often, so it's smooth.
+    private var isQuick: Bool {
+        switch activity {
+        case .held, .flying, .drop, .leap, .arriving, .leaving, .zoom, .fight, .laser: return true
+        case .walk(_, let run): return run
+        default: return false
+        }
+    }
+
     /// Set again every tick while over a pet, since the app underneath may have set its own.
     private func updateCursor() {
         var isHeld = false
@@ -1789,7 +1761,7 @@ final class PetWorld: ObservableObject {
         updateCursor()
         stopTimerIfIdle()
         if timer != nil {
-            startTimer(interval: isCalm ? 1.0 / 12 : 1.0 / 30)
+            startTimer(interval: isCalm ? 1.0 / 12 : isQuick ? 1.0 / 60 : 1.0 / 30)
         }
     }
 
@@ -1832,7 +1804,6 @@ final class PetWorld: ObservableObject {
         var openMouth = false
         pose.headDip = 0
         pose.rope = false
-        pose.letter = false
         if hovered, !isHeld { feelStroke(pointer: pointer, now: now) }
         switch activity {
         case .arriving(let from, let to, let start):
@@ -1909,7 +1880,16 @@ final class PetWorld: ObservableObject {
             }
             pose.action = .jump
             pose.facingRight = velocity.dx >= 0
-            pose.spin += Double(hypot(velocity.dx, velocity.dy)) * elapsed * 0.9
+            // Tumbling: faster the faster it goes, but never a blur.
+            pose.spin += min(Double(hypot(velocity.dx, velocity.dy)) * 0.45, 600) * elapsed
+            if velocity.dy < 0 {
+                // Coming down: it rights itself to land on its feet.
+                let left = Double(point.y - ground) / Double(-velocity.dy)
+                if left < 0.3 {
+                    let upright = (pose.spin / 360).rounded() * 360
+                    pose.spin += (upright - pose.spin) * min(elapsed / max(left, elapsed), 1)
+                }
+            }
             if point.y <= ground, velocity.dy < 0 {
                 // Down with a bump: hard enough, it lies there seeing stars.
                 point.y = ground
@@ -2517,8 +2497,6 @@ final class PetWorld: ObservableObject {
                 // Curl up beside a sleeping friend.
                 activity = .walk(to: beside(friend.position), run: false)
                 then = .sleep(until: now + .random(in: 15...30))
-            } else if visitorUntil != nil {
-                activity = .greet(until: now + 3, lick: false)
             } else if pick < 0.22 {
                 PetPlay.shared.send("chase")
                 mine.say(.say, for: 0.9, now: now)
@@ -2622,19 +2600,9 @@ final class PetWorld: ObservableObject {
         if hovered != friend.isHovered { friend.isHovered = hovered }
         friend.window?.catchesClicks(hovered)
         if let target = friendTarget {
-            if visitorUntil != nil, friendGoingHome == nil {
-                // Visiting: it walks over at its own pace.
-                let dx = target.x - friend.position.x, dy = target.y - friend.position.y
-                let distance = hypot(dx, dy), step = 95 * elapsed
-                friend.position = distance <= step ? target : CGPoint(x: friend.position.x + dx / distance * step, y: friend.position.y + dy / distance * step)
-            } else {
-                let pull = min(elapsed * (friendGoingHome != nil ? 6 : 7), 1)
-                friend.position.x += (target.x - friend.position.x) * pull
-                friend.position.y += (target.y - friend.position.y) * pull
-            }
-        }
-        if let until = visitorUntil, friendGoingHome == nil {
-            stepVisitor(friend, until: until, now: now)
+            let pull = min(elapsed * (friendGoingHome != nil ? 6 : 7), 1)
+            friend.position.x += (target.x - friend.position.x) * pull
+            friend.position.y += (target.y - friend.position.y) * pull
         }
         if let leaving = friendGoingHome {
             let progress = (now - leaving) / 0.7

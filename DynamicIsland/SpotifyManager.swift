@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 
 /// Polls Spotify, Apple Music and YouTube in Chrome via AppleScript for the current track.
 class SpotifyManager: ObservableObject {
@@ -320,6 +321,10 @@ enum MediaPlayerApp: String, CaseIterable {
 /// the user to answer macOS's Automation prompt; on the main thread that froze the whole island.
 nonisolated enum AppleScriptRunner {
     private static let queue = DispatchQueue(label: "AppleScriptRunner")
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DynamicIsland", category: "AppleScript")
+    /// When each error number was last logged, so a script failing every poll logs once a minute.
+    /// Only touched on `queue`.
+    nonisolated(unsafe) private static var loggedAt: [Int: Date] = [:]
 
     @discardableResult
     static func run(_ source: String) async -> NSAppleEventDescriptor? {
@@ -327,6 +332,16 @@ nonisolated enum AppleScriptRunner {
             queue.async {
                 var error: NSDictionary?
                 let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+                if let error {
+                    // The number is enough to tell a broken script from an app that isn't there
+                    // (-600) or not allowed (-1743); the message can hold a page's address.
+                    let number = (error[NSAppleScript.errorNumber] as? Int) ?? 0
+                    let message = error[NSAppleScript.errorMessage] as? String ?? ""
+                    if Date().timeIntervalSince(loggedAt[number] ?? .distantPast) > 60 {
+                        loggedAt[number] = Date()
+                        log.error("AppleScript failed (\(number, privacy: .public)): \(message, privacy: .private)")
+                    }
+                }
                 continuation.resume(returning: error == nil ? result : nil)
             }
         }

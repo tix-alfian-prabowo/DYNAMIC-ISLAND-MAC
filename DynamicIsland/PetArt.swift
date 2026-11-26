@@ -315,8 +315,6 @@ nonisolated struct PetPose: Equatable, Sendable {
     var tilt: Double = 0
     /// Through a leap: 0 pushing off, 1 landing.
     var flight: Double = 0
-    /// A letter in its mouth: bringing a poke.
-    var letter = false
     /// The end of a rope in its mouth, for tug of war.
     var rope = false
 }
@@ -625,19 +623,6 @@ private struct PetDrawing {
             let hold = isCat ? CGPoint(x: center.x + 5.4, y: center.y + 4.4) : CGPoint(x: center.x + (isPoodle ? 7.2 : 6.8), y: center.y + 4.6)
             drawPetBall(&context, center: hold, radius: isCat ? 3 : 3.3, color: ball)
         }
-        if pose.letter {
-            // An envelope, sealed with a heart-red dot.
-            let hold = isCat ? CGPoint(x: center.x + 6, y: center.y + 4.4) : CGPoint(x: center.x + (isPoodle ? 7.6 : 7.2), y: center.y + 4.6)
-            let paper = CGRect(x: hold.x - 3.6, y: hold.y - 2.4, width: 7.2, height: 4.8)
-            context.fill(Path(roundedRect: paper, cornerRadius: 0.5), with: .color(Color(white: 0.98)))
-            context.stroke(Path(roundedRect: paper, cornerRadius: 0.5), with: .color(Color(white: 0.55)), lineWidth: 0.4)
-            var flap = Path()
-            flap.move(to: CGPoint(x: paper.minX, y: paper.minY))
-            flap.addLine(to: CGPoint(x: paper.midX, y: paper.midY + 0.3))
-            flap.addLine(to: CGPoint(x: paper.maxX, y: paper.minY))
-            context.stroke(flap, with: .color(Color(white: 0.55)), lineWidth: 0.4)
-            context.fill(Path(ellipseIn: CGRect(x: paper.midX - 0.8, y: paper.midY - 0.5, width: 1.6, height: 1.6)), with: .color(Color(red: 0.92, green: 0.3, blue: 0.35)))
-        }
         if pose.rope {
             // The knotted end of the rope, gripped in its teeth.
             let hold = isCat ? CGPoint(x: center.x + 5.6, y: center.y + 3.6) : CGPoint(x: center.x + (isPoodle ? 7.4 : 7), y: center.y + 4)
@@ -767,7 +752,7 @@ private struct PetDrawing {
             let open = CGRect(x: mouth.x - 1.7, y: mouth.y - 1, width: 3.4, height: isCat ? 3.6 : 4.2)
             context.fill(Path(ellipseIn: open), with: .color(Color(red: 0.42, green: 0.1, blue: 0.14)))
             context.fill(Path(ellipseIn: CGRect(x: open.minX + 0.6, y: open.maxY - 1.7, width: 2.2, height: 1.4)), with: .color(Color(red: 0.95, green: 0.45, blue: 0.52)))
-        } else if pose.mouthOpen && pose.ball == nil && !pose.letter && !pose.rope {
+        } else if pose.mouthOpen && pose.ball == nil && !pose.rope {
             let mouth = isCat ? CGPoint(x: center.x + 5.6, y: center.y + 2.6) : CGPoint(x: center.x + 6.2, y: center.y + 4.4)
             context.fill(Path(ellipseIn: CGRect(x: mouth.x - 1, y: mouth.y - 0.4, width: 2, height: isCat ? 1.6 : 2.6)), with: .color(Color(red: 0.95, green: 0.42, blue: 0.5)))
         }

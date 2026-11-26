@@ -464,6 +464,13 @@ class FloatingPanel: NSPanel {
     private var cancellables = Set<AnyCancellable>()
     private var shrinkWorkItem: DispatchWorkItem?
     private var hoverOpenWorkItem: DispatchWorkItem?
+    /// Where the pointer settled over the closed notch while the panel waits to open; nil when
+    /// it isn't waiting.
+    private var hoverRestPoint: NSPoint?
+    /// When the pointer last opened the panel; a click right after it is held back (see sendEvent).
+    private var hoverOpenedAt: Date?
+    /// The click being held back, so its mouse-up doesn't reach the panel either.
+    private var isSwallowingClick = false
     private var hoverCloseWorkItem: DispatchWorkItem?
     private var mouseMonitors: [Any] = []
     private var isMouseInside = false
@@ -548,6 +555,22 @@ class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
     override func sendEvent(_ event: NSEvent) {
+        // A click just as hovering opened the panel was meant for what was there a moment ago
+        // (a menu, a browser tab), not for the button the panel put under the pointer.
+        if event.type == .leftMouseDown {
+            let sinceOpen = hoverOpenedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+            isSwallowingClick = sinceOpen < Self.clickGuard
+            if isSwallowingClick {
+                log.notice("Ignored a click \(Int(sinceOpen * 1000))ms after the panel opened on hover")
+                return
+            }
+        }
+        if isSwallowingClick && (event.type == .leftMouseDragged || event.type == .leftMouseUp) {
+            if event.type == .leftMouseUp {
+                isSwallowingClick = false
+            }
+            return
+        }
         if event.type == .leftMouseDown && !isKeyWindow {
             makeKey()
         }
@@ -585,32 +608,52 @@ class FloatingPanel: NSPanel {
         followPointer(to: location)
         guard layout.openOnHover else { return }
         let inside = layout.isExpanded ? containsPointer(location) : notchHoverRect.contains(location)
-        guard inside != isMouseInside else { return }
-        isMouseInside = inside
-        if inside {
-            pointerEntered()
-        } else {
-            pointerExited()
+        if inside != isMouseInside {
+            isMouseInside = inside
+            if inside {
+                pointerEntered(at: location)
+            } else {
+                pointerExited()
+            }
+        } else if inside, let rest = hoverRestPoint, hypot(location.x - rest.x, location.y - rest.y) > Self.hoverStillDistance {
+            // Still moving over the notch (on its way to a menu or a tab): wait until it rests.
+            scheduleHoverOpen(at: location)
         }
     }
 
-    private func pointerEntered() {
+    /// How long the pointer rests on the closed notch before it opens. Brushing past it or
+    /// over it on the way to the menu bar doesn't open it.
+    private static let hoverDwell: TimeInterval = 0.3
+    /// How far the pointer may drift and still count as resting.
+    private static let hoverStillDistance: CGFloat = 8
+    /// How long after opening on hover a click is held back.
+    private static let clickGuard: TimeInterval = 0.35
+
+    private func pointerEntered(at location: NSPoint) {
         hoverCloseWorkItem?.cancel()
         layout.holdsOpenForPointer = false
         // Pointing at a notification banner (to read it) shouldn't cover it with the open panel.
         guard layout.isPinnedToNotch, layout.openOnHover, !layout.isExpanded, !layout.showsBanner else { return }
+        scheduleHoverOpen(at: location)
+    }
 
-        // A short delay so sweeping past the notch on the way to the menu bar doesn't open it.
+    private func scheduleHoverOpen(at location: NSPoint) {
+        hoverOpenWorkItem?.cancel()
+        hoverRestPoint = location
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.layout.isExpanded, !self.layout.showsBanner, self.notchHoverRect.contains(NSEvent.mouseLocation) else { return }
+            guard let self else { return }
+            self.hoverRestPoint = nil
+            guard !self.layout.isExpanded, !self.layout.showsBanner, self.notchHoverRect.contains(NSEvent.mouseLocation) else { return }
+            self.hoverOpenedAt = Date()
             self.layout.expand()
         }
         hoverOpenWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDwell, execute: work)
     }
 
     private func pointerExited() {
         hoverOpenWorkItem?.cancel()
+        hoverRestPoint = nil
         guard layout.isPinnedToNotch, layout.openOnHover, layout.isExpanded, !layout.staysOpen, !layout.holdsOpenForPointer else { return }
         scheduleHoverClose()
     }
@@ -668,6 +711,7 @@ class FloatingPanel: NSPanel {
         guard layout.move(to: screen) else { return }
         log.info("Moved to a monitor \(Int(screen.frame.width))×\(Int(screen.frame.height)) (\(screen.safeAreaInsets.top > 0 ? "with" : "without", privacy: .public) a notch)")
         hoverOpenWorkItem?.cancel()
+        hoverRestPoint = nil
         isMouseInside = false
         container.fixedContentSize = layout.notchLargestWindowSize
         setNotchSize(layout.notchWindowSize)

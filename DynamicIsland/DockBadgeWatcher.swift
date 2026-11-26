@@ -22,7 +22,9 @@ class DockBadgeWatcher {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.poll()
-                try? await Task.sleep(for: .seconds(0.2))
+                // Once a second: each poll asks the Dock about every item in it, and the details
+                // only come about five seconds later anyway.
+                try? await Task.sleep(for: .seconds(1))
             }
         }
     }

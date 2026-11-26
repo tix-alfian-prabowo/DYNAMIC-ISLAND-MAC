@@ -61,6 +61,8 @@ class VPNManager: ObservableObject {
     /// The profile waiting for its PIN to be typed in the VPN tab.
     @Published var askingPIN: String?
     @Published var error: String?
+    /// The VPN tab's tiles are being rearranged (the pencil in the notch's top bar).
+    @Published var isRearranging = false
 
     /// When `profiles` was read; uptimes count on from here between reads.
     private(set) var refreshedAt = Date()
@@ -69,8 +71,18 @@ class VPNManager: ObservableObject {
     var isConnected: Bool { profiles.contains(where: \.isConnected) }
 
     private static let cliPath = "/Applications/Pritunl.app/Contents/Resources/pritunl-client"
-    /// How often the state is read from Pritunl; connections can start and drop on their own.
+    /// How often the state is read from Pritunl (each read runs its command-line tool);
+    /// connections can start and drop on their own. More often while the VPN tab shows them.
     private let refreshInterval: TimeInterval = 5
+    private let backgroundRefreshInterval: TimeInterval = 10
+    /// The VPN tab is open: its tiles show the state.
+    var isTabOpen = false {
+        didSet {
+            if isTabOpen && !oldValue {
+                Task { await refresh() }
+            }
+        }
+    }
     /// How long a connection may take before the notch stops waiting for it.
     private let connectTimeout: TimeInterval = 45
     /// How long to wait for Pritunl to report a connection stopped.
@@ -79,10 +91,11 @@ class VPNManager: ObservableObject {
 
     private init() {
         guard isInstalled else { return }
-        Task { [weak self, refreshInterval] in
+        Task { [weak self, refreshInterval, backgroundRefreshInterval] in
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(for: .seconds(refreshInterval))
+                let interval = self?.isTabOpen == true ? refreshInterval : backgroundRefreshInterval
+                try? await Task.sleep(for: .seconds(interval))
             }
         }
     }
@@ -137,7 +150,10 @@ class VPNManager: ObservableObject {
     /// Where the PIN for a connection came from.
     private enum PINSource { case shell, typed }
 
-    private func start(_ profile: Profile, pin: String, from source: PINSource) async {
+    /// How long to wait before trying again with the PIN from the zsh config.
+    private let retryDelay: TimeInterval = 5
+
+    private func start(_ profile: Profile, pin: String, from source: PINSource, retrying: Bool = false) async {
         // Typed in at Pritunl's prompt: as an argument (--password) any process could read it.
         guard await CommandRunner.run(Self.cliPath, ["start", profile.id, "--password-read"], typing: pin) != nil else {
             error = "Pritunl couldn't start \(profile.name). Is the Pritunl service running?"
@@ -152,11 +168,17 @@ class VPNManager: ObservableObject {
             if current.isConnected {
                 return
             }
-            // It stopped trying: most likely the PIN was turned down.
+            // It stopped trying: the PIN was turned down, or the network wasn't ready (just after
+            // waking up or changing Wi-Fi). The PIN from the zsh config is usually right, so try
+            // once more before asking for it.
             if !current.isActive && Date().timeIntervalSince(started) > 3 {
                 switch source {
+                case .shell where !retrying:
+                    try? await Task.sleep(for: .seconds(retryDelay))
+                    await start(profile, pin: pin, from: source, retrying: true)
+                    return
                 case .shell:
-                    error = "Pritunl turned down the PIN in \(Self.pinVariable) in your zsh config. Fix it there, or type the PIN."
+                    error = "Couldn't connect to \(profile.name) twice. If the network is fine, the PIN in \(Self.pinVariable) in your zsh config may be wrong: fix it there, or type the PIN."
                 case .typed:
                     error = "Couldn't connect to \(profile.name). Check the PIN and try again."
                 }
@@ -188,10 +210,36 @@ class VPNManager: ObservableObject {
         return pin.isEmpty ? nil : pin
     }
 
+    /// The order the user dragged the tiles into, as profile ids (no names or PINs), kept on this
+    /// Mac. Profiles not in it, like a newly imported one, go after these by name.
+    private var order: [String] = UserDefaults.standard.stringArray(forKey: "vpnProfileOrder") ?? [] {
+        didSet { UserDefaults.standard.set(order, forKey: "vpnProfileOrder") }
+    }
+
+    private func sortedByOrder(_ list: [Profile]) -> [Profile] {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return list.sorted { a, b in
+            let ra = rank[a.id] ?? Int.max, rb = rank[b.id] ?? Int.max
+            if ra != rb { return ra < rb }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    /// Moves a tile to where another one is, while it's dragged in the VPN tab.
+    func move(_ id: String, to target: String) {
+        guard id != target,
+              let from = profiles.firstIndex(where: { $0.id == id }),
+              let to = profiles.firstIndex(where: { $0.id == target }) else { return }
+        var moved = profiles
+        moved.insert(moved.remove(at: from), at: to)
+        profiles = moved
+        order = moved.map(\.id)
+    }
+
     private func refresh() async {
         guard let data = await CommandRunner.run(Self.cliPath, ["list", "--json"]),
               let list = try? JSONDecoder().decode([Profile].self, from: data) else { return }
-        let sorted = list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let sorted = sortedByOrder(list)
         announceChanges(from: profiles, to: sorted)
         refreshedAt = Date()
         if sorted != profiles {

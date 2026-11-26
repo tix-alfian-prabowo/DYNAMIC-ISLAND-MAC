@@ -22,7 +22,8 @@ class TemperatureMonitor: ObservableObject {
         updateTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.updateTemperatures()
-                try? await Task.sleep(for: .seconds(3))
+                // Reading the sensors is one of the app's costlier checks; temperatures change slowly.
+                try? await Task.sleep(for: .seconds(10))
             }
         }
     }

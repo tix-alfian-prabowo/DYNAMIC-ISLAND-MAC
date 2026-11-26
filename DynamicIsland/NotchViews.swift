@@ -475,10 +475,16 @@ private struct NotchBannerView: View {
 /// `compact` is the small one in the corner of the toast in the open panel.
 private struct BannerCloseButton: View {
     @EnvironmentObject var notificationManager: NotificationManager
+    @EnvironmentObject var timerManager: TimerManager
     var compact = false
 
     var body: some View {
         Button {
+            // A countdown that just ended ("Time's Up", "Focus Done", "Break Over"): the × also
+            // stops it and silences the bell, like Stop, so a Pomodoro break doesn't start by itself.
+            if notificationManager.banner?.type == .timer {
+                timerManager.stop()
+            }
             notificationManager.dismissBanners()
         } label: {
             Image(systemName: "xmark")
@@ -766,6 +772,9 @@ private struct NotchExpandedView: View {
 
             HStack(spacing: 10) {
                 ForEach(NotchTab.allCases.filter(\.isBesideSettings), id: \.self, content: tabButton)
+                if layout.selectedTab == .vpn {
+                    VPNRearrangeButton()
+                }
                 WideButton()
                 PinButton()
                 SettingsMenu()
@@ -835,12 +844,23 @@ private struct VPNView: View {
     /// there are too many.
     private var tileSize: CGFloat { layout.wide(112, 150) }
     private let tileSpacing: CGFloat = 10
+    /// Shorter than this, the rows scroll instead of squeezing the tiles.
+    private var minTileHeight: CGFloat { layout.wide(84, 104) }
 
     private func columns(for width: CGFloat) -> [GridItem] {
         let fit = max(1, Int((width + tileSpacing) / (tileSize + tileSpacing)))
         let count = min(max(vpn.profiles.count, 1), fit)
         return Array(repeating: GridItem(.flexible(), spacing: tileSpacing, alignment: .center), count: count)
     }
+
+    /// Rearranging: tiles are dragged instead of clicked.
+    private var isEditing: Bool { vpn.isRearranging }
+    /// The tile being dragged, where the pointer is, and where on the tile it was grabbed.
+    @State private var dragged: String?
+    @State private var dragLocation: CGPoint = .zero
+    @State private var grabOffset: CGSize = .zero
+    /// Where each tile is laid out in the grid, to find the one the pointer is over.
+    @State private var frames: [String: CGRect] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -856,9 +876,11 @@ private struct VPNView: View {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: tileSpacing) {
                             ForEach(vpn.profiles) { profile in
-                                VPNProfileTile(profile: profile, height: max(tileSize, fill))
+                                tile(profile, height: max(minTileHeight, fill))
                             }
                         }
+                        .coordinateSpace(name: "vpnGrid")
+                        .onPreferenceChange(VPNTileFrames.self) { frames = $0 }
                     }
                     .scrollIndicators(.never)
                 }
@@ -870,6 +892,12 @@ private struct VPNView: View {
                     .lineLimit(2)
             }
         }
+        .onAppear { vpn.isTabOpen = true }
+        .onDisappear {
+            vpn.isTabOpen = false
+            vpn.isRearranging = false
+            dragged = nil
+        }
     }
 
     private func emptyMessage(_ text: String) -> some View {
@@ -877,6 +905,84 @@ private struct VPNView: View {
             .font(.system(size: 11))
             .foregroundColor(.gray)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func tile(_ profile: VPNManager.Profile, height: CGFloat) -> some View {
+        let isDragged = dragged == profile.id
+        VPNProfileTile(profile: profile, height: height, isEditing: isEditing)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: VPNTileFrames.self, value: [profile.id: proxy.frame(in: .named("vpnGrid"))])
+                }
+            )
+            .offset(isDragged ? dragOffset(for: profile.id) : .zero)
+            .scaleEffect(isDragged ? 1.04 : 1)
+            .shadow(color: .black.opacity(isDragged ? 0.4 : 0), radius: 6, y: 2)
+            .zIndex(isDragged ? 1 : 0)
+            .gesture(isEditing ? reorder(profile.id) : nil)
+    }
+
+    /// Keeps the dragged tile under the pointer, also after the others moved around it.
+    private func dragOffset(for id: String) -> CGSize {
+        guard let frame = frames[id] else { return .zero }
+        return CGSize(width: dragLocation.x - grabOffset.width - frame.midX,
+                      height: dragLocation.y - grabOffset.height - frame.midY)
+    }
+
+    private func reorder(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named("vpnGrid"))
+            .onChanged { value in
+                if dragged != id {
+                    let frame = frames[id] ?? .zero
+                    grabOffset = CGSize(width: value.startLocation.x - frame.midX, height: value.startLocation.y - frame.midY)
+                    dragged = id
+                }
+                dragLocation = value.location
+                if let target = frames.first(where: { $0.key != id && $0.value.contains(value.location) })?.key {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        vpn.move(id, to: target)
+                    }
+                }
+            }
+            .onEnded { _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    dragged = nil
+                }
+            }
+    }
+}
+
+/// The pencil beside the pin while the VPN tab is open: drag the tiles into another order, then
+/// the check to finish. Up here it leaves the tiles their whole room.
+private struct VPNRearrangeButton: View {
+    @ObservedObject private var vpn = VPNManager.shared
+
+    var body: some View {
+        if vpn.profiles.count > 1 {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    vpn.isRearranging.toggle()
+                }
+            } label: {
+                Image(systemName: vpn.isRearranging ? "checkmark" : "pencil")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(vpn.isRearranging ? .white : .gray)
+                    .frame(width: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help(vpn.isRearranging ? "Done" : "Change the order of the VPNs")
+        }
+    }
+}
+
+/// Each VPN tile's frame in the grid.
+private struct VPNTileFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
     }
 }
 
@@ -887,6 +993,8 @@ private struct VPNProfileTile: View {
     @EnvironmentObject var vpn: VPNManager
     let profile: VPNManager.Profile
     let height: CGFloat
+    /// Being rearranged: a click doesn't connect, and a dashed border shows it can be dragged.
+    var isEditing = false
     @State private var pin = ""
     @State private var isHovered = false
     @FocusState private var isPINFocused: Bool
@@ -957,13 +1065,17 @@ private struct VPNProfileTile: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(borderColor, lineWidth: 1.5)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.white.opacity(isEditing ? 0.35 : 0), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
         .animation(.easeInOut(duration: 0.2), value: profile.isConnected)
         .animation(.easeInOut(duration: 0.15), value: isDisconnecting)
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .onTapGesture(perform: toggle)
-        .pointingHandCursor(!isAskingPIN && !isBusy)
+        .pointingHandCursor(isEditing || (!isAskingPIN && !isBusy))
         .onHover { isHovered = $0 }
-        .help(help)
+        .help(isEditing ? "Drag to move \(profile.name)" : help)
     }
 
     private var help: String {
@@ -975,7 +1087,7 @@ private struct VPNProfileTile: View {
     }
 
     private func toggle() {
-        guard !isAskingPIN, !isBusy else { return }
+        guard !isEditing, !isAskingPIN, !isBusy else { return }
         if profile.isActive {
             vpn.disconnect(profile)
         } else {
@@ -3594,13 +3706,15 @@ private struct PokeFriendsView: View {
         }
     }
 
-    /// One line to type in, the emoji button, and Poke. Enter pokes too.
+    /// The message box, the emoji button, and Poke. Enter pokes too. A long message wraps and the
+    /// box grows downward, up to five lines (then it scrolls), so all of it can be read.
     private var composer: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                TextField(selectedFriend.map { "Message \($0.name)" } ?? "Message", text: $message)
+        HStack(alignment: .bottom, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField(selectedFriend.map { "Message \($0.name)" } ?? "Message", text: $message, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                    .lineLimit(1...5)
                     .focused($isMessageFocused)
                     .onSubmit(send)
                     .onExitCommand { showsEmoji = false }
@@ -3627,7 +3741,8 @@ private struct PokeFriendsView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Capsule().fill(Color.white.opacity(0.1)))
+            // Round at the ends like a capsule while it's one line; a rounded box when it grows.
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.1)))
             .disabled(selectedFriend == nil)
 
             // A round send button, like WhatsApp's; with nothing typed it sends a plain poke, and
